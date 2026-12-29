@@ -1,0 +1,194 @@
+# name: test/parquet/parquet_schema_statistics.test
+# description: Parquet statistics respect explicit column mappings
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT {'x': 1} AS s, {'x': 1000} AS s2) TO '{TEST_DIR}/schema_statistics.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/schema_statistics.parquet', maximum_files_for_stats=1,
+                            schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+----
+1000
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/schema_statistics.parquet',
+                            schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x > 500
+----
+1000
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/schema_statistics.parquet', maximum_files_for_stats=1,
+                            schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x > 500
+----
+1000
+
+# Explicit schema mappings across multiple files
+
+statement ok
+COPY (SELECT {'x': 2} AS s, {'x': 2000} AS s2) TO '{TEST_DIR}/schema_statistics_second.parquet'
+
+query I
+SELECT s.x FROM read_parquet(
+    ['{TEST_DIR}/schema_statistics.parquet',
+     '{TEST_DIR}/schema_statistics_second.parquet'],
+    maximum_files_for_stats=2,
+    schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x > 500
+ORDER BY s.x
+----
+1000
+2000
+
+query I
+SELECT count(*) FROM read_parquet(
+    '{TEST_DIR}/schema_statistics.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x < 500
+----
+0
+
+# Scalar columns with conflicting physical and output names
+
+statement ok
+COPY (SELECT 1 AS a, 1000 AS b) TO '{TEST_DIR}/schema_statistics_scalar.parquet'
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_scalar.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'b': {name: 'a', type: 'INTEGER', default_value: NULL}})
+WHERE a > 500
+----
+1000
+
+# A missing source column uses its default, not the physical output name
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_scalar.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'missing': {name: 'a', type: 'INTEGER', default_value: 1000}})
+WHERE a > 500
+----
+1000
+
+# Field IDs map to the source column independently of its output name
+
+statement ok
+COPY (SELECT 1 AS a, 1000 AS b) TO '{TEST_DIR}/schema_statistics_field_ids.parquet' (FIELD_IDS {a: 1, b: 2})
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_field_ids.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {2: {name: 'a', type: 'INTEGER', default_value: NULL}})
+WHERE a > 500
+----
+1000
+
+# Child mappings can change values without changing the root name or type
+
+statement ok
+COPY (SELECT {'x': 1, 'y': 1000} AS s) TO '{TEST_DIR}/schema_statistics_children.parquet'
+
+query II
+SELECT s.x, s.y FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_children.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL,
+        children: MAP {
+            'y': {name: 'x', type: 'INTEGER', default_value: NULL},
+            'x': {name: 'y', type: 'INTEGER', default_value: NULL}}}})
+WHERE s.x > 500 AND s.y < 500
+----
+1000	1
+
+# Reordering children must preserve matching rows
+
+query II
+SELECT s.x, s.y FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_children.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 's', type: 'STRUCT(y INTEGER, x INTEGER)', default_value: NULL,
+        children: MAP {
+            'y': {name: 'y', type: 'INTEGER', default_value: NULL},
+            'x': {name: 'x', type: 'INTEGER', default_value: NULL}}}})
+WHERE s.x < 500 AND s.y > 500
+----
+1	1000
+
+# Lexical bounds do not describe a column cast to a numeric type
+
+statement ok
+COPY (SELECT '9' AS a UNION ALL SELECT '10') TO '{TEST_DIR}/schema_statistics_cast.parquet'
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_cast.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'a': {name: 'a', type: 'INTEGER', default_value: NULL}})
+WHERE a = 10
+----
+10
+
+# Nested casts must not prune values produced by a lossy conversion
+
+statement ok
+COPY (SELECT {'x': 1.4} AS s) TO '{TEST_DIR}/schema_statistics_nested_cast.parquet'
+
+query I
+SELECT s.x FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_nested_cast.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x = 1
+----
+1
+
+# Generated columns override physical columns of the same name
+
+statement ok
+COPY (SELECT 1 AS a, 'stored' AS filename, 123::BIGINT AS file_row_number)
+TO '{TEST_DIR}/schema_statistics_generated.parquet'
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_generated.parquet',
+    maximum_files_for_stats=1, filename=true,
+    schema=MAP {'a': {name: 'a', type: 'INTEGER', default_value: NULL}})
+WHERE filename <> 'stored'
+----
+1
+
+query I
+SELECT a FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_generated.parquet',
+    maximum_files_for_stats=1, file_row_number=true,
+    schema=MAP {'a': {name: 'a', type: 'INTEGER', default_value: NULL}})
+WHERE file_row_number = 0
+----
+1
+
+# Grandchild mappings can change values without changing the ancestor names or types
+
+statement ok
+COPY (SELECT {'n': {'x': 1, 'y': 1000}} AS s) TO '{TEST_DIR}/schema_statistics_grandchildren.parquet'
+
+query II
+SELECT s.n.x, s.n.y FROM read_parquet(
+    '{TEST_DIR}/schema_statistics_grandchildren.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 's', type: 'STRUCT(n STRUCT(x INTEGER, y INTEGER))', default_value: NULL,
+        children: MAP {'n': {name: 'n', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL,
+            children: MAP {
+                'y': {name: 'x', type: 'INTEGER', default_value: NULL},
+                'x': {name: 'y', type: 'INTEGER', default_value: NULL}}}}}})
+WHERE s.n.x > 500 AND s.n.y < 500
+----
+1000	1

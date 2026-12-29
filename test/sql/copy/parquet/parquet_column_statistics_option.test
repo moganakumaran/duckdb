@@ -197,3 +197,171 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_1.parquet', schema = 
 WHERE file_row_number < 10;
 ----
 10
+
+# Explicit statistics describe the renamed output, including nested fields
+query II
+EXPLAIN SELECT renamed.x FROM read_parquet('{TEST_DIR}/column_stats_nested_1.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 'renamed', type: 'STRUCT(x BIGINT, y VARCHAR)', default_value: NULL}},
+    column_statistics=MAP {'"renamed"."x"': MAP {'min': '0', 'max': '999'}})
+WHERE renamed.x > 1000;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_nested_1.parquet',
+    maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 'renamed', type: 'STRUCT(x BIGINT, y VARCHAR)', default_value: NULL}},
+    column_statistics=MAP {'"renamed"."x"': MAP {'min': '0', 'max': '999'}})
+WHERE renamed.x >= 990;
+----
+10
+
+# Identical nested schemas retain bounds and nullability from the file
+statement ok
+COPY (SELECT {'x': 7} AS s) TO '{TEST_DIR}/identity_stats.parquet'
+
+statement ok
+CREATE MACRO identity_stats_schema() AS MAP {
+    's': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}}
+
+query IIII
+SELECT st.min::INTEGER, st.max::INTEGER, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(s.x) AS st FROM read_parquet('{TEST_DIR}/identity_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_stats_schema()) LIMIT 1)
+----
+7	7	0	1
+
+query II
+EXPLAIN SELECT s.x FROM read_parquet('{TEST_DIR}/identity_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_stats_schema()) WHERE s.x > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# Explicit identity child mappings also preserve statistics
+statement ok
+CREATE MACRO identity_child_stats_schema() AS MAP {
+    's': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL,
+        children: MAP {'x': {name: 'x', type: 'INTEGER', default_value: NULL}}}}
+
+query IIII
+SELECT st.min::INTEGER, st.max::INTEGER, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(s.x) AS st FROM read_parquet('{TEST_DIR}/identity_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_child_stats_schema()) LIMIT 1)
+----
+7	7	0	1
+
+query II
+EXPLAIN SELECT s.x FROM read_parquet('{TEST_DIR}/identity_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_child_stats_schema()) WHERE s.x > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# Identity is checked through every level of an explicit child mapping
+statement ok
+COPY (SELECT {'n': {'x': 7}} AS s) TO '{TEST_DIR}/identity_deep_stats.parquet'
+
+statement ok
+CREATE MACRO identity_deep_stats_schema() AS MAP {
+    's': {name: 's', type: 'STRUCT(n STRUCT(x INTEGER))', default_value: NULL,
+        children: MAP {'n': {name: 'n', type: 'STRUCT(x INTEGER)', default_value: NULL,
+            children: MAP {'x': {name: 'x', type: 'INTEGER', default_value: NULL}}}}}}
+
+query IIII
+SELECT st.min::INTEGER, st.max::INTEGER, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(s.n.x) AS st FROM read_parquet('{TEST_DIR}/identity_deep_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_deep_stats_schema()) LIMIT 1)
+----
+7	7	0	1
+
+query II
+EXPLAIN SELECT s.n.x FROM read_parquet('{TEST_DIR}/identity_deep_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_deep_stats_schema()) WHERE s.n.x > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# Bounds of matching nested columns are merged across every file
+statement ok
+COPY (SELECT {'x': 17} AS s) TO '{TEST_DIR}/identity_stats_second.parquet'
+
+query IIII
+SELECT st.min::INTEGER, st.max::INTEGER, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(s.x) AS st FROM read_parquet(
+    ['{TEST_DIR}/identity_stats.parquet', '{TEST_DIR}/identity_stats_second.parquet'],
+    maximum_files_for_stats=2, schema=identity_stats_schema()) LIMIT 1)
+----
+7	17	0	1
+
+query II
+EXPLAIN SELECT s.x FROM read_parquet(
+    ['{TEST_DIR}/identity_stats.parquet', '{TEST_DIR}/identity_stats_second.parquet'],
+    maximum_files_for_stats=2, schema=identity_stats_schema()) WHERE s.x > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# Nullable fields retain both numeric bounds and possible NULL values
+statement ok
+COPY (SELECT {'x': 7} AS s UNION ALL SELECT {'x': NULL::INTEGER}) TO '{TEST_DIR}/identity_null_stats.parquet'
+
+query IIII
+SELECT st.min::INTEGER, st.max::INTEGER, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(s.x) AS st FROM read_parquet('{TEST_DIR}/identity_null_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_stats_schema()) LIMIT 1)
+----
+7	7	1	1
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/identity_null_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_stats_schema()) WHERE s.x IS NULL
+----
+1
+
+# Matching primitive columns retain their statistics
+statement ok
+COPY (SELECT 7::INTEGER AS i, 7::BIGINT AS b, 'constant' AS v) TO '{TEST_DIR}/identity_primitive_stats.parquet'
+
+statement ok
+CREATE MACRO identity_primitive_stats_schema() AS MAP {
+    'i': {name: 'i', type: 'INTEGER', default_value: NULL},
+    'b': {name: 'b', type: 'BIGINT', default_value: NULL},
+    'v': {name: 'v', type: 'VARCHAR', default_value: NULL}}
+
+query IIIIII
+SELECT si.min::INTEGER, si.max::INTEGER, sb.min::BIGINT, sb.max::BIGINT,
+    si.has_null::BOOLEAN, sb.has_null::BOOLEAN
+FROM (SELECT stats(i) AS si, stats(b) AS sb FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_primitive_stats_schema()) LIMIT 1)
+----
+7	7	7	7	0	0
+
+query TTII
+SELECT st.min::VARCHAR, st.max::VARCHAR, st.has_null::BOOLEAN, st.has_no_null::BOOLEAN
+FROM (SELECT stats(v) AS st FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_primitive_stats_schema()) LIMIT 1)
+----
+constant	constant	0	1
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_primitive_stats_schema()) WHERE i > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query II
+EXPLAIN SELECT b FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_primitive_stats_schema()) WHERE b > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query II
+EXPLAIN SELECT v FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=identity_primitive_stats_schema()) WHERE v IS NULL
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# Identifier comparisons follow the reader's case-insensitive name mapping
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/identity_primitive_stats.parquet',
+    maximum_files_for_stats=1, schema=MAP {'i': {name: 'I', type: 'INTEGER', default_value: NULL}}) WHERE i > 500
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*

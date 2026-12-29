@@ -1289,6 +1289,18 @@ public:
 		if (!opened_a_file) {
 			return nullptr;
 		}
+		// File statistics are looked up by output name, so every schema field must retain its source name.
+		if (!bind_data.reader_bind.schema.empty()) {
+			if (bind_data.reader_bind.mapping != MultiFileColumnMappingMode::BY_NAME ||
+			    primary_index >= bind_data.reader_bind.schema.size()) {
+				return nullptr;
+			}
+			const auto &column = bind_data.reader_bind.schema[primary_index];
+			if (!bind_data.MatchesPhysicalColumn(primary_index, Identifier(column.GetIdentifierName()), column.type) ||
+			    !SchemaKeepsFileNames(column)) {
+				return nullptr;
+			}
+		}
 		// NOTE: we do not want to parse the file metadata for the sole purpose of getting column statistics
 		const bool multiple_files = bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES;
 		// multiple files: only if every file was opened at bind (union_by_name, maximum_sample_files or
@@ -1555,6 +1567,19 @@ public:
 	}
 
 private:
+	static bool SchemaKeepsFileNames(const MultiFileColumnDefinition &column) {
+		if (!column.identifier.IsNull() && (column.identifier.type().id() != LogicalTypeId::VARCHAR ||
+		                                    Identifier(column.GetIdentifierName()) != column.name)) {
+			return false;
+		}
+		for (const auto &child : column.children) {
+			if (!SchemaKeepsFileNames(child)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	static bool HasFilesToRead(MultiFileGlobalState &gstate, unique_lock<mutex> &parallel_lock) {
 		D_ASSERT(parallel_lock.owns_lock());
 		return (gstate.file_index.load() < gstate.readers.size());
