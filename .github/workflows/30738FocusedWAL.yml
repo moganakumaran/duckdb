@@ -1,0 +1,101 @@
+name: 30738 focused WAL validation
+
+on:
+  push:
+    branches:
+      - ci/30738-current-main-validation
+      - ci/30738-current-feature-validation
+    paths:
+      - .github/workflows/30738FocusedWAL.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 30738-focused-wal-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-wal:
+    if: github.repository == 'moganakumaran/duckdb'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            ci/30738-current-main-validation)
+              source_commit=4195f31ad16d72f3542232c577f558b454e356af ;;
+            ci/30738-current-feature-validation)
+              source_commit=defa86f22baba22335de7a6fb60774ae0d907839 ;;
+            *) exit 1 ;;
+          esac
+          git diff --exit-code "$source_commit" HEAD -- . \
+            ':(exclude).github/workflows/ExtendedTests.yml' \
+            ':(exclude).github/workflows/30738FocusedWAL.yml'
+      - name: Install
+        run: python3 scripts/ci/retry.py -- make toolsci
+      - uses: ./.github/actions/ccache-action
+      - name: Build
+        env:
+          CORE_EXTENSIONS: json;parquet;icu;tpch;tpcds
+          GEN: ninja
+        run: make reldebug
+      - name: Run five isolated WAL checks and verify results
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          tests = [
+              'test/sql/index/art/nodes/test_art_sparse_row_ids.test_slow',
+              'test/sql/index/art/constraints/test_art_eager_batch_insert.test',
+              'test/sql/index/art/insert_update_delete/test_art_sel_vector.test',
+              'test/sql/index/art/insert_update_delete/test_art_simple_update.test',
+              'test/sql/index/art/insert_update_delete/test_art_update.test',
+          ]
+          command = [
+              sys.executable, 'scripts/ci/run_tests.py', 'build/reldebug/duckdb',
+              '--test-extension', 'build/reldebug/extension/test/test.duckdb_extension',
+              '--test-bundle-root', 'build/reldebug/test/extension',
+              '--test-root', 'test', '--working-directory', '.',
+              '--workers=1', '--batch-size=1', '--batch-timeout=600',
+              '--retry=0', '--max-retries=0', '--fail-require-skip',
+              '--test-config=test/configs/wal_verification.json', *tests,
+          ]
+          log = Path('build/30738-focused-wal.log')
+          with log.open('w') as stream:
+              result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
+          text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', log.read_text(errors='replace'))
+          print(text)
+          summaries = [line for line in text.splitlines() if 'ran tests:' in line]
+          summary = summaries[-1] if summaries else ''
+          counts = {}
+          for key, expression in [('passed', r'(\d+) passed'), ('failed', r'(\d+) failed'),
+                                  ('skipped', r'(\d+) skipped'), ('not_run', r'(\d+) not run')]:
+              match = re.search(expression, summary)
+              counts[key] = int(match.group(1)) if match else 0
+          passed = result.returncode == 0 and counts == {'passed': 5, 'failed': 0, 'skipped': 0, 'not_run': 0}
+          record = {'command': command, 'tests': tests, 'returncode': result.returncode,
+                    'summary': summary, 'counts': counts, 'status': 'PASS' if passed else 'FAIL'}
+          Path('build/30738-focused-wal.json').write_text(json.dumps(record, indent=2) + '\n')
+          print(json.dumps(record, indent=2))
+          sys.exit(0 if passed else 1)
+      - name: Upload focused results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: 30738-focused-wal-${{ github.sha }}
+          path: build/30738-focused-wal.*
+          retention-days: 7

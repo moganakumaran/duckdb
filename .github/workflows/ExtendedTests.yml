@@ -258,7 +258,8 @@ jobs:
          shell: bash
          run: |
            python3 scripts/ci/retry.py -- make toolsci
-           python3 scripts/ci/retry.py -- sudo apt-get install -y -qq llvm
+           python3 scripts/ci/retry.py -- sudo apt-get update
+           python3 scripts/ci/retry.py -- sudo apt-get install -y -qq clang llvm
 
        - uses: ./.github/actions/ccache-action
 
@@ -275,12 +276,10 @@ jobs:
            VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
            USE_MERGED_VCPKG_MANIFEST: 1
          run: |
-           #### This should also be alternative way to instal llvm to a specific version
-           # wget https://apt.llvm.org/llvm.sh
-           # chmod +x llvm.sh
-           # sudo ./llvm.sh 17
-           #####
-           python3 scripts/ci/retry.py -- bash -lc "CMAKE_LLVM_PATH='/usr/lib/llvm-14' make"
+           python3 scripts/ci/retry.py -- bash -elc '
+             llvm_prefix="$(llvm-config --prefix)"
+             CMAKE_LLVM_PATH="$llvm_prefix" make
+           '
            python3 scripts/ci/retry.py -- git clone --branch ${{ env.BASE_BRANCH }} https://github.com/duckdb/duckdb.git --depth=1
            cd duckdb
            python3 ../scripts/ci/retry.py -- make
