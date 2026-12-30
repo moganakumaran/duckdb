@@ -599,7 +599,7 @@ jobs:
           done
 
       - name: Validate extension signing
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || github.repository != 'duckdb/duckdb' }}
         shell: bash
         env:
           AWS_ENDPOINT_URL: https://example.com
@@ -625,6 +625,7 @@ jobs:
             EXTENSION_SIGNING_PUBLIC_KEY_FILE="$public_key_file"
 
       - name: Deploy extensions
+        if: ${{ github.repository == 'duckdb/duckdb' }}
         shell: bash
         env:
           AWS_ENDPOINT_URL: ${{ secrets.DUCKDB_CORE_EXTENSION_S3_ENDPOINT }}
@@ -1204,7 +1205,9 @@ jobs:
       duckdb_commit: ${{ needs.prepare.outputs.duckdb_commit }}
       duckdb_version: ${{ needs.prepare.outputs.duckdb_version }}
       is_release_build: ${{ fromJson(needs.prepare.outputs.is_release_build) }}
-      runner_macos_arm64: ${{ needs.prepare.outputs.runner_macos_14_arm64 }}
+      runner_macos_arm64: >-
+        ${{ needs.prepare.outputs.runner_provider == 'github' &&
+            needs.prepare.outputs.runner_macos_arm64 || needs.prepare.outputs.runner_macos_14_arm64 }}
       runner_provider: ${{ needs.prepare.outputs.runner_provider }}
 
  windows:
