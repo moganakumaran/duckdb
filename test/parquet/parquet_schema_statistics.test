@@ -20,12 +20,18 @@ WHERE s.x > 500
 ----
 1000
 
-query I
-SELECT s.x FROM read_parquet('{TEST_DIR}/schema_statistics.parquet', maximum_files_for_stats=1,
-                            schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+query T
+SELECT s FROM read_parquet('{TEST_DIR}/schema_statistics.parquet', maximum_files_for_stats=1,
+                          schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
 WHERE s.x > 500
 ----
-1000
+{'x': 1000}
+
+query T
+SELECT s FROM read_parquet('{TEST_DIR}/schema_statistics.parquet', maximum_files_for_stats=1,
+                          schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+WHERE s.x < 500
+----
 
 # Explicit schema mappings across multiple files
 
