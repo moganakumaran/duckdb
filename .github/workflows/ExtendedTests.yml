@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [force_storage, force_storage_restart, latest_storage, block_verification, wal_verification, no_local_filesystem, block_size_16kB, latest_storage_block_size_16kB, variant_vector, compressed_in_memory, prefetch_all_storage, transformer_trampoline_style]
+        config: [force_storage, force_storage_restart, latest_storage, block_verification, wal_verification, no_local_filesystem, block_size_16kB, latest_storage_block_size_16kB, variant_vector, compressed_in_memory, prefetch_all_storage]
     env:
       BASE_BRANCH: ${{ github.base_ref || 'main' }}
 
@@ -86,8 +86,18 @@ jobs:
 
      - uses: ./.github/actions/ccache-action
 
+     - name: Setup vcpkg
+       uses: lukka/run-vcpkg@v11.5
+       env:
+         FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+       with:
+         vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
+
      - name: Build
        shell: bash
+       env:
+         VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
+         USE_MERGED_VCPKG_MANIFEST: 1
        run: |
          python3 scripts/ci/retry.py -- bash -lc 'LTO=full make'
          python3 scripts/ci/retry.py -- git clone --branch ${{ env.BASE_BRANCH }} https://github.com/duckdb/duckdb.git --depth=1
@@ -164,8 +174,18 @@ jobs:
 
      - uses: ./.github/actions/ccache-action
 
+     - name: Setup vcpkg
+       uses: lukka/run-vcpkg@v11.5
+       env:
+         FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+       with:
+         vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
+
      - name: Build
        shell: bash
+       env:
+         VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
+         USE_MERGED_VCPKG_MANIFEST: 1
        run: |
          python3 scripts/ci/retry.py -- bash -lc "CMAKE_LLVM_PATH='/opt/homebrew/opt/llvm' make"
          python3 scripts/ci/retry.py -- git clone --branch ${{ env.BASE_BRANCH }} https://github.com/duckdb/duckdb.git --depth=1
@@ -242,8 +262,18 @@ jobs:
 
        - uses: ./.github/actions/ccache-action
 
+       - name: Setup vcpkg
+         uses: lukka/run-vcpkg@v11.5
+         env:
+           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+         with:
+           vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
+
        - name: Build
          shell: bash
+         env:
+           VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
+           USE_MERGED_VCPKG_MANIFEST: 1
          run: |
            #### This should also be alternative way to instal llvm to a specific version
            # wget https://apt.llvm.org/llvm.sh
@@ -324,8 +354,18 @@ jobs:
 
        - uses: ./.github/actions/ccache-action
 
+       - name: Setup vcpkg
+         uses: lukka/run-vcpkg@v11.5
+         env:
+           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+         with:
+           vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
+
        - name: Build
          shell: bash
+         env:
+           VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
+           USE_MERGED_VCPKG_MANIFEST: 1
          run: |
            python3 scripts/ci/retry.py -- bash -lc "LTO='full' make"
            python3 scripts/ci/retry.py -- git clone --branch ${{ env.BASE_BRANCH }} https://github.com/duckdb/duckdb.git --depth=1

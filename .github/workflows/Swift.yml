@@ -27,19 +27,31 @@ jobs:
     strategy:
       matrix:
         # destinations need to match selected version of Xcode
-        # https://github.com/actions/runner-images/blob/main/images/macos/macos-14-Readme.md#installed-simulators
+        # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md#installed-simulators
         destination:
           - 'macOS'
-          - 'iOS Simulator,name=iPhone 16'
-          - 'tvOS Simulator,name=Apple TV 4K (at 1080p) (3nd generation)'
+          - >-
+            ${{ inputs.runner_provider == 'github' && 'iOS Simulator,name=iPhone 17' ||
+                'iOS Simulator,name=iPhone 16' }}
+          - >-
+            ${{ inputs.runner_provider == 'github' &&
+                'tvOS Simulator,name=Apple TV 4K (3rd generation) (at 1080p)' ||
+                'tvOS Simulator,name=Apple TV 4K (at 1080p) (3nd generation)' }}
         isRelease:
           - ${{ inputs.is_release_build }}
         exclude:
           - isRelease: false
-            destination: 'iOS Simulator,name=iPhone 16'
+            destination: >-
+              ${{ inputs.runner_provider == 'github' && 'iOS Simulator,name=iPhone 17' ||
+                  'iOS Simulator,name=iPhone 16' }}
           - isRelease: false
-            destination: 'tvOS Simulator,name=Apple TV 4K (at 1080p) (3nd generation)'
-    runs-on: ${{ inputs.runner_macos_arm64 || 'macos-14' }}
+            destination: >-
+              ${{ inputs.runner_provider == 'github' &&
+                  'tvOS Simulator,name=Apple TV 4K (3rd generation) (at 1080p)' ||
+                  'tvOS Simulator,name=Apple TV 4K (at 1080p) (3nd generation)' }}
+    runs-on: >-
+      ${{ inputs.runner_macos_arm64 ||
+          (inputs.runner_provider == 'github' && 'macos-26' || 'macos-14') }}
     steps:
 
       - name: Checkout
@@ -63,7 +75,11 @@ jobs:
         run: python3 tools/swift/create_package.py tools/swift
 
       - name: Select Xcode
-        run: sudo xcode-select -switch /Applications/Xcode_15.4.app && /usr/bin/xcodebuild -version
+        env:
+          XCODE_APP: >-
+            ${{ inputs.runner_provider == 'github' && '/Applications/Xcode_26.6.app' ||
+                '/Applications/Xcode_15.4.app' }}
+        run: sudo xcode-select -switch "$XCODE_APP" && /usr/bin/xcodebuild -version
 
       - name: Diagnose appender memory safety
         id: swift_asan
