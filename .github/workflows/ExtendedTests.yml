@@ -276,10 +276,8 @@ jobs:
            VCPKG_TOOLCHAIN_PATH: ${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
            USE_MERGED_VCPKG_MANIFEST: 1
          run: |
-           python3 scripts/ci/retry.py -- bash -elc '
-             llvm_prefix="$(llvm-config --prefix)"
-             CMAKE_LLVM_PATH="$llvm_prefix" make
-           '
+           llvm_prefix="$(llvm-config --prefix)"
+           python3 scripts/ci/retry.py -- env CMAKE_LLVM_PATH="$llvm_prefix" make
            python3 scripts/ci/retry.py -- git clone --branch ${{ env.BASE_BRANCH }} https://github.com/duckdb/duckdb.git --depth=1
            cd duckdb
            python3 ../scripts/ci/retry.py -- make
