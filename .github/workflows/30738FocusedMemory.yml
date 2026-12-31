@@ -1,0 +1,124 @@
+name: 30738 focused memory comparison
+
+on:
+  push:
+    branches:
+      - ci/30738-current-main-validation
+      - ci/30738-current-feature-validation
+    paths:
+      - .github/workflows/30738FocusedMemory.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 30738-focused-memory-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-memory:
+    if: github.repository == 'moganakumaran/duckdb'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            ci/30738-current-main-validation)
+              source_commit=408a4f01786c78cd4af535805c1e85e69d1ad113 ;;
+            ci/30738-current-feature-validation)
+              source_commit=253e89a4df98548e0945ea2e654d80c169711713 ;;
+            *) exit 1 ;;
+          esac
+          git diff --exit-code "$source_commit" HEAD -- . \
+            ':(exclude).github/workflows/Main.yml' \
+            ':(exclude).github/workflows/ExtendedTests.yml' \
+            ':(exclude).github/workflows/30738FocusedWAL.yml' \
+            ':(exclude).github/workflows/30738FocusedMemory.yml'
+      - name: Record environment
+        shell: bash
+        run: |
+          mkdir -p build/30738-memory
+          {
+            git rev-parse HEAD
+            uname -a
+            lscpu
+            free -h
+            df -h .
+            gcc --version
+            cmake --version
+          } > build/30738-memory/environment.log
+          cat build/30738-memory/environment.log
+      - name: Install
+        run: python3 scripts/ci/retry.py -- make toolsci
+      - uses: ./.github/actions/ccache-action
+      - name: Build
+        env:
+          CORE_EXTENSIONS: json;parquet;icu;tpch;tpcds
+          GEN: ninja
+        run: make reldebug
+      - name: Run fixed memory comparisons
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          destination = Path('build/30738-memory')
+          cases = [
+              ('wal_verification', 'test/sql/parallelism/intraquery/depth_first_evaluation.test_slow'),
+              ('force_storage_restart', 'test/sql/parallelism/intraquery/depth_first_evaluation.test_slow'),
+              ('prefetch_all_storage', 'test/sql/copy/csv/test_big_compressed.test_slow'),
+          ]
+          records = []
+          for repetition in range(1, 4):
+              for config, test in cases:
+                  command = [
+                      sys.executable, 'scripts/ci/run_tests.py', 'build/reldebug/duckdb',
+                      '--test-extension', 'build/reldebug/extension/test/test.duckdb_extension',
+                      '--test-bundle-root', 'build/reldebug/test/extension',
+                      '--test-root', 'test', '--working-directory', '.',
+                      '--workers=1', '--batch-size=1', '--batch-timeout=600',
+                      '--retry=0', '--max-retries=0', '--fail-require-skip',
+                      '--test-config=test/configs/' + config + '.json', test,
+                  ]
+                  log = destination / (str(repetition) + '-' + config + '.log')
+                  with log.open('w') as stream:
+                      result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
+                  output = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', log.read_text(errors='replace'))
+                  print(output)
+                  summaries = [line for line in output.splitlines() if 'ran tests:' in line]
+                  summary = summaries[-1] if summaries else ''
+                  counts = {}
+                  for key, expression in [('passed', r'(\d+) passed'), ('failed', r'(\d+) failed'),
+                                          ('skipped', r'(\d+) skipped'), ('not_run', r'(\d+) not run')]:
+                      match = re.search(expression, summary)
+                      counts[key] = int(match.group(1)) if match else 0
+                  passed = result.returncode == 0 and counts == {
+                      'passed': 1, 'failed': 0, 'skipped': 0, 'not_run': 0,
+                  }
+                  status = 'PASS' if passed else 'FAIL' if counts['failed'] else 'UNVERIFIED'
+                  records.append({'repetition': repetition, 'configuration': config, 'test': test,
+                                  'command': command, 'returncode': result.returncode,
+                                  'summary': summary, 'counts': counts, 'status': status, 'log': str(log)})
+                  (destination / 'results.json').write_text(json.dumps(records, indent=2) + '\n')
+          print(json.dumps(records, indent=2))
+          sys.exit(0 if len(records) == 9 and all(record['status'] == 'PASS' for record in records) else 1)
+      - name: Upload memory comparison results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: 30738-focused-memory-${{ github.sha }}
+          path: build/30738-memory/
+          retention-days: 7
