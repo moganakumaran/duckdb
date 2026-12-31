@@ -39,7 +39,9 @@ jobs:
             *) exit 1 ;;
           esac
           git diff --exit-code "$source_commit" HEAD -- . \
+            ':(exclude).github/workflows/Main.yml' \
             ':(exclude).github/workflows/ExtendedTests.yml' \
+            ':(exclude).github/workflows/30738FocusedMemory.yml' \
             ':(exclude).github/workflows/30738FocusedWAL.yml'
       - name: Install
         run: python3 scripts/ci/retry.py -- make toolsci
