@@ -195,7 +195,7 @@ statement ok
 COPY (SELECT [1, 2] AS l) TO '{TEST_DIR}/list_stats.parquet'
 
 statement ok
-CREATE VIEW mapped_list AS
+CREATE TEMPORARY VIEW mapped_list AS
 SELECT l FROM read_parquet('{TEST_DIR}/list_stats.parquet', maximum_files_for_stats=1,
     schema=MAP {'l': {name: 'l', type: 'INTEGER[]', default_value: NULL,
         children: MAP {'list': {name: 'element', type: 'INTEGER', default_value: NULL}}}})

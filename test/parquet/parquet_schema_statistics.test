@@ -204,7 +204,7 @@ statement ok
 COPY (SELECT {'x': 1} AS s, {'x': NULL::INTEGER} AS s2) TO '{TEST_DIR}/schema_null.parquet'
 
 statement ok
-CREATE VIEW mapped_null AS
+CREATE TEMPORARY VIEW mapped_null AS
 SELECT s FROM read_parquet('{TEST_DIR}/schema_null.parquet', maximum_files_for_stats=1,
     schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
 
