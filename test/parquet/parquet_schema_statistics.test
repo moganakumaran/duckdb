@@ -198,3 +198,79 @@ SELECT s.n.x, s.n.y FROM read_parquet(
 WHERE s.n.x > 500 AND s.n.y < 500
 ----
 1000	1
+
+# The shadow column is non-NULL, but the mapped value is NULL.
+statement ok
+COPY (SELECT {'x': 1} AS s, {'x': NULL::INTEGER} AS s2) TO '{TEST_DIR}/schema_null.parquet'
+
+statement ok
+CREATE VIEW mapped_null AS
+SELECT s FROM read_parquet('{TEST_DIR}/schema_null.parquet', maximum_files_for_stats=1,
+    schema=MAP {'s2': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL}})
+
+query T
+SELECT s FROM mapped_null WHERE s.x IS NULL
+----
+{'x': NULL}
+
+query T
+SELECT s FROM mapped_null WHERE s.x IS NOT NULL
+----
+
+query I
+SELECT count(s.x) FROM mapped_null
+----
+0
+
+# Only the second file needs the default. Neither physical a describes the output.
+statement ok
+COPY (SELECT 2 AS a) TO '{TEST_DIR}/schema_missing.parquet'
+
+query I
+SELECT a FROM read_parquet(
+    ['{TEST_DIR}/schema_statistics_scalar.parquet', '{TEST_DIR}/schema_missing.parquet'],
+    maximum_files_for_stats=2,
+    schema=MAP {'b': {name: 'a', type: 'INTEGER', default_value: 3000}})
+WHERE a > 500 ORDER BY a
+----
+1000
+3000
+
+# Field 2 moves from b to a in the second file.
+statement ok
+COPY (SELECT 2000 AS a, 1 AS b) TO '{TEST_DIR}/schema_ids_second.parquet' (FIELD_IDS {a: 2, b: 1})
+
+query I
+SELECT b FROM read_parquet(
+    ['{TEST_DIR}/schema_statistics_field_ids.parquet', '{TEST_DIR}/schema_ids_second.parquet'],
+    maximum_files_for_stats=2,
+    schema=MAP {2: {name: 'b', type: 'INTEGER', default_value: NULL}})
+WHERE b > 1500
+----
+2000
+
+# The default for a missing child overrides the physical field with the output name.
+query T
+SELECT s FROM read_parquet('{TEST_DIR}/schema_statistics_children.parquet', maximum_files_for_stats=1,
+    schema=MAP {'s': {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL,
+        children: MAP {
+            'missing': {name: 'x', type: 'INTEGER', default_value: 2000},
+            'y': {name: 'y', type: 'INTEGER', default_value: NULL}}}})
+WHERE s.x > 500
+----
+{'x': 2000, 'y': 1000}
+
+# A LIST element alias does not make renames inside the element safe.
+statement ok
+COPY (SELECT [{'x': 1, 'y': 1000}] AS l) TO '{TEST_DIR}/schema_list_struct.parquet'
+
+query T
+SELECT l FROM read_parquet('{TEST_DIR}/schema_list_struct.parquet', maximum_files_for_stats=1,
+    schema=MAP {'l': {name: 'l', type: 'STRUCT(x INTEGER, y INTEGER)[]', default_value: NULL,
+        children: MAP {'list': {name: 'element', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL,
+            children: MAP {
+                'y': {name: 'x', type: 'INTEGER', default_value: NULL},
+                'x': {name: 'y', type: 'INTEGER', default_value: NULL}}}}}})
+WHERE l[1].x > 500
+----
+[{'x': 1000, 'y': 1}]

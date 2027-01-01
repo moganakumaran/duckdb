@@ -11,6 +11,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -1289,7 +1290,7 @@ public:
 		if (!opened_a_file) {
 			return nullptr;
 		}
-		// File statistics are looked up by output name, so every schema field must retain its source name.
+		// File statistics are looked up by output name, so check the mapping before using them.
 		if (!bind_data.reader_bind.schema.empty()) {
 			if (bind_data.reader_bind.mapping != MultiFileColumnMappingMode::BY_NAME ||
 			    primary_index >= bind_data.reader_bind.schema.size()) {
@@ -1567,13 +1568,16 @@ public:
 	}
 
 private:
-	static bool SchemaKeepsFileNames(const MultiFileColumnDefinition &column) {
-		if (!column.identifier.IsNull() && (column.identifier.type().id() != LogicalTypeId::VARCHAR ||
-		                                    Identifier(column.GetIdentifierName()) != column.name)) {
+	static bool SchemaKeepsFileNames(const MultiFileColumnDefinition &column, bool list_element = false) {
+		// NameMapper::FindListChild maps the sole LIST element regardless of its repeated group name.
+		if (!list_element && !column.identifier.IsNull() &&
+		    (column.identifier.type().id() != LogicalTypeId::VARCHAR ||
+		     Identifier(column.GetIdentifierName()) != column.name)) {
 			return false;
 		}
+		const bool is_list = column.type.id() == LogicalTypeId::LIST && column.children.size() == 1;
 		for (const auto &child : column.children) {
-			if (!SchemaKeepsFileNames(child)) {
+			if (!SchemaKeepsFileNames(child, is_list)) {
 				return false;
 			}
 		}
